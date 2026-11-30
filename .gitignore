@@ -1,0 +1,5 @@
+.env
+__pycache__/
+*.pyc
+monitoring_groups.json
+seen_reviews.json
