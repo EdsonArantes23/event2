@@ -3,6 +3,8 @@ import time
 import os
 import json
 import re
+from html import escape
+from collections import Counter
 import aiohttp
 from datetime import datetime, timezone, timedelta
 from typing import Dict, Optional, List
@@ -1712,6 +1714,51 @@ class NassalMonitor:
             lines.append(f"{medal} <b>{name}</b> {icon}  \u2b50 {pts_str} | \u2705 {completed} | \u274c {drops}")
         return "\n".join(lines)
 
+    async def _new_effect_context(self, old, new):
+        def key(e):
+            return str(e.get('name') or e.get('displayName') or e.get('id') or '')
+        previous = Counter(key(e) for e in old.get('attached_effects', []) if isinstance(e, dict))
+        added = {}
+        for e in new.get('attached_effects', []):
+            if not isinstance(e, dict) or not key(e):
+                continue
+            k = key(e)
+            if previous[k]:
+                previous[k] -= 1
+            else:
+                added[k] = e
+        if not added:
+            return ''
+        catalog = getattr(self, '_notification_effect_catalog', {})
+        if any(not e.get('description') for e in added.values()) and (not catalog or time.monotonic() - getattr(self, '_notification_effect_catalog_time', 0) > 3600):
+            if time.monotonic() - getattr(self, '_notification_effect_attempt', -1000) > 60:
+                self._notification_effect_attempt = time.monotonic()
+                try:
+                    if not self.session or self.session.closed:
+                        self.session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20))
+                    async with self.session.get(EFFECTS_URL, timeout=aiohttp.ClientTimeout(total=5)) as resp:
+                        resp.raise_for_status()
+                        rows = (await resp.json())['data']['array']
+                    catalog = {str(r[k]): r for r in rows for k in ('name', 'displayName', 'id') if r.get(k)}
+                    self._notification_effect_catalog = catalog
+                    self._notification_effect_catalog_time = time.monotonic()
+                except Exception as exc:
+                    logger.warning('Effect catalog: %s', exc)
+        lines = ['✨ <b>Новые эффекты за тот же период:</b>']
+        for k, e in list(added.items())[:3]:
+            ref = catalog.get(k) or catalog.get(str(e.get('displayName', ''))) or {}
+            title = e.get('displayName') or ref.get('displayName') or k
+            desc = e.get('description') or ref.get('description') or ''
+            if isinstance(desc, list):
+                desc = ' '.join(str(v) for v in desc)
+            desc = ' '.join(str(desc).split())
+            if len(desc) > 300:
+                desc = desc[:299] + '…'
+            lines.append(f"• <b>{escape(str(title)[:150])}</b>" + (f" — {escape(desc)}" if desc else ' — описание недоступно'))
+        if len(added) > 3:
+            lines.append(f"Ещё эффектов: {len(added)-3}")
+        return '\n'.join(lines)
+
     async def compare_data(self, old_data: Dict, new_data: Dict) -> list:
         changes = []
         old_pos = {n: i for i, (n, _) in enumerate(self._get_leaderboard(old_data), 1)}
@@ -1825,6 +1872,13 @@ class NassalMonitor:
                 else:
                     pos_changes.append(f"\U0001f4c9 <b>{name}</b>: {old_pos[name]} \u2192 {new_pos[name]} (упал на {self._number_to_word(abs(diff))} {self._get_position_word(abs(diff))})")
 
+            if pts_delta or old_pos.get(name) != new_pos.get(name):
+                context = await self._new_effect_context(od, nd)
+                if context:
+                    target = pts_changes if pts_delta else pos_changes
+                    if target:
+                        target[-1] += "\n" + context
+
             if new_casino != old_casino:
                 if new_casino and not old_casino:
                     casino_changes.append(f"\U0001f3b0 <b>{name}</b> зашёл в казино")
@@ -1841,19 +1895,6 @@ class NassalMonitor:
                 elif new_action != 'auction' and old_action == 'auction':
                     action_changes.append(f"\U0001f3af <b>{name}</b> завершил аукцион")
 
-        extra = []
-        for name, nd in new_data.items():
-            if name not in old_data: continue
-            od = old_data[name]
-            for key, label in [('inventory_effects', 'Инвентарь'), ('attached_effects', 'Активные эффекты')]:
-                def names(info):
-                    return sorted(str(e.get('displayName') or e.get('name') or e.get('effectName') or '?') for e in info.get(key, []) if isinstance(e, dict))
-                before, after = names(od), names(nd)
-                if before != after:
-                    from html import escape
-                    extra.append(f"{escape(name)} — {label}: {escape(', '.join(after) or 'пусто')}")
-        if extra:
-            changes.append('✨ <b>ЭФФЕКТЫ:</b>\n\n' + '\n'.join(extra))
         if action_changes:
             changes.append("\U0001f3af <b>АУКЦИОН:</b>\n\n" + "\n\n".join(action_changes))
 
@@ -1875,6 +1916,8 @@ class NassalMonitor:
         if casino_changes:
             changes.append("\U0001f3b0 <b>КАЗИНО:</b>\n\n" + "\n\n".join(casino_changes))
 
+        if len(self._format_notification(changes)) > 3900:
+            changes = [re.sub(r'\n✨ <b>Новые эффекты за тот же период:</b>\n(?:• [^\n]*(?:\n|$))+(?:Ещё эффектов: \d+)?', '\n', section) for section in changes]
         return changes
 
 
