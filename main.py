@@ -31,7 +31,7 @@ GROUPS_FILE = "monitoring_groups.json"
 REVIEWS_FILE = "seen_reviews.json"
 ADMINS = [int(x.strip()) for x in os.getenv("ADMIN_IDS", "417850992").split(",") if x.strip().isdigit()]
 
-EVENT_END_MSK = datetime.fromisoformat(os.environ["EVENT_END_MSK"]) if os.getenv("EVENT_END_MSK") else None
+EVENT_END_MSK = datetime(2026, 12, 13, 18, 0, 0)
 POLL_SECONDS = max(10, int(os.getenv("POLL_SECONDS", "15")))
 STATS_URL = "https://api.nasral.pro/api/public/player/stats"
 EFFECTS_URL = "https://api.nasral.pro/api/public/effect/list"
@@ -979,8 +979,8 @@ class NassalMonitor:
                         f"\U0001f525 Последний час ({event_hour - 1}:00): <b>финальная таблица</b>\n"
                         f"\U0001f3c6 Итоги ({event_hour}:{event_min:02d}): <b>финальная таблица + завершение</b>\n"
                     )
-                elif days_left <= 7:
-                    text += f"\U0001f514 Ежедневное напоминание в <b>19:00 (МСК)</b>\n"
+                else:
+                    text += f"\U0001f514 Ежедневное напоминание в <b>{self.event_end_msk:%H:%M} (МСК)</b>\n"
                 text += "\n━━━━━━━━━━━━━━━━━━━━"
             await message.answer(text, parse_mode="HTML")
 
