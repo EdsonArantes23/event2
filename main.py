@@ -198,6 +198,13 @@ class NassalMonitor:
     def is_admin(self, user_id: int) -> bool:
         return user_id in ADMINS
 
+    def can_use_public(self, message: types.Message) -> bool:
+        if message.chat.type == "private":
+            return True
+        if message.chat.type in ("group", "supergroup"):
+            return any(g.get("chat_id") == message.chat.id for g in self.monitoring_groups)
+        return False
+
     def get_streamer_keyboard(self) -> ReplyKeyboardMarkup:
         keyboard = []
         row = []
@@ -776,7 +783,7 @@ class NassalMonitor:
     async def start(self):
         @self.dp.message(Command("debug"))
         async def cmd_debug(message: types.Message):
-            if not self.is_admin(message.from_user.id):
+            if not self.is_admin(getattr(message.from_user, "id", None)):
                 return await message.answer("Только админ")
             await message.answer("Получаю данные...")
             if not self.session or self.session.closed:
@@ -809,7 +816,7 @@ class NassalMonitor:
 
         @self.dp.message(Command("add_group"))
         async def cmd_add_group(message: types.Message):
-            if not self.is_admin(message.from_user.id):
+            if not self.is_admin(getattr(message.from_user, "id", None)):
                 return await message.answer("Только админ")
             chat_id, thread_id = message.chat.id, message.message_thread_id
             for g in self.monitoring_groups:
@@ -825,7 +832,7 @@ class NassalMonitor:
 
         @self.dp.message(Command("remove_group"))
         async def cmd_remove_group(message: types.Message):
-            if not self.is_admin(message.from_user.id):
+            if not self.is_admin(getattr(message.from_user, "id", None)):
                 return await message.answer("Только админ")
             args = message.text.split()[1:] if len(message.text.split()) > 1 else []
             if len(args) == 0:
@@ -852,7 +859,7 @@ class NassalMonitor:
 
         @self.dp.message(Command("clear_groups"))
         async def cmd_clear_groups(message: types.Message):
-            if not self.is_admin(message.from_user.id):
+            if not self.is_admin(getattr(message.from_user, "id", None)):
                 return await message.answer("Только админ")
             count = len(self.monitoring_groups)
             self.monitoring_groups = []
@@ -861,7 +868,7 @@ class NassalMonitor:
 
         @self.dp.message(Command("list_groups"))
         async def cmd_list_groups(message: types.Message):
-            if not self.is_admin(message.from_user.id):
+            if not self.is_admin(getattr(message.from_user, "id", None)):
                 return await message.answer("Только админ")
             if not self.monitoring_groups:
                 return await message.answer("Пусто")
@@ -873,14 +880,14 @@ class NassalMonitor:
 
         @self.dp.message(Command("test_notify"))
         async def cmd_test_notify(message: types.Message):
-            if not self.is_admin(message.from_user.id):
+            if not self.is_admin(getattr(message.from_user, "id", None)):
                 return await message.answer("Только админ")
             await self.send_notification("<b>Тест</b>\n\nРаботает!")
             await message.answer("Отправлено")
 
         @self.dp.message(Command("my_id"))
         async def cmd_my_id(message: types.Message):
-            if not self.is_admin(message.from_user.id):
+            if not self.is_admin(getattr(message.from_user, "id", None)):
                 return await message.answer("Только админ")
             text = f"Chat ID: <code>{message.chat.id}</code>"
             if message.message_thread_id:
@@ -889,7 +896,7 @@ class NassalMonitor:
 
         @self.dp.message(Command("restart_monitor"))
         async def cmd_restart_monitor(message: types.Message):
-            if not self.is_admin(message.from_user.id):
+            if not self.is_admin(getattr(message.from_user, "id", None)):
                 return await message.answer("Только админ")
             self.monitoring_active = False
             if self.monitor_loop_task and not self.monitor_loop_task.done():
@@ -900,11 +907,16 @@ class NassalMonitor:
             self.monitor_loop_task = asyncio.create_task(self.monitor_loop())
             await message.answer("Мониторинг перезапущен!")
 
+        # Administrative handlers above and below retain their own ID checks.
+        # Public commands and keyboard selections are allowed only in private
+        # chats and registered groups (all topics, not just the posting topic).
         @self.dp.message(Command("start"))
         async def cmd_start(message: types.Message):
+            if not self.can_use_public(message):
+                return
             await self.get_participants_data()
             admin_text = ""
-            if self.is_admin(message.from_user.id):
+            if self.is_admin(getattr(message.from_user, "id", None)):
                 admin_text = "\n<b>Админ:</b>\n/add_group, /remove_group, /clear_groups, /list_groups\n/test_notify, /my_id, /debug\n/restart_monitor"
             status = 'активен' if self.monitoring_active else 'неактивен'
             await message.answer(
@@ -912,11 +924,14 @@ class NassalMonitor:
                 "Напиши /help_event чтобы увидеть все команды"
                 f"\n\n<b>Мониторинг:</b> {status}"
                 + admin_text,
-                reply_markup=self.get_streamer_keyboard()
+                reply_markup=self.get_streamer_keyboard() if message.chat.type == "private" else None,
+                parse_mode="HTML"
             )
 
         @self.dp.message(Command("help_event"))
         async def cmd_help_event(message: types.Message):
+            if not self.can_use_public(message):
+                return
             text = (
                 "<b>Команды бота:</b>\n\n"
                 "/event — статус ивента и обратный отсчёт\n"
@@ -939,6 +954,8 @@ class NassalMonitor:
 
         @self.dp.message(Command("event"))
         async def cmd_event(message: types.Message):
+            if not self.can_use_public(message):
+                return
             if not self.event_end_msk:
                 return await message.answer("🏆 NASRAL 2026\nДата окончания пока не настроена. Мониторинг работает.")
             now_msk = self._now_msk()
@@ -986,6 +1003,8 @@ class NassalMonitor:
 
         @self.dp.message(Command("status"))
         async def cmd_status(message: types.Message):
+            if not self.can_use_public(message):
+                return
             try:
                 await message.answer("Получаю статусы...")
                 data = await self.get_participants_data()
@@ -1039,7 +1058,7 @@ class NassalMonitor:
             except Exception as e:
                 logger.error(f"/status error: {e}", exc_info=True)
                 try:
-                    if self.is_admin(message.from_user.id):
+                    if self.is_admin(getattr(message.from_user, "id", None)):
                         await message.answer(f"Ошибка: {e}")
                     else:
                         await message.answer("Ошибка при получении статуса")
@@ -1048,6 +1067,8 @@ class NassalMonitor:
 
         @self.dp.message(Command("list"))
         async def cmd_list(message: types.Message):
+            if not self.can_use_public(message):
+                return
             await self.get_participants_data()
             text = "<b>Участники:</b>\n\n"
             for num, name in STREAMERS.items():
@@ -1056,6 +1077,8 @@ class NassalMonitor:
 
         @self.dp.message(Command("rating"))
         async def cmd_rating(message: types.Message):
+            if not self.can_use_public(message):
+                return
             await message.answer("Получаю рейтинг...")
             data = await self.get_participants_data()
             if not data:
@@ -1077,6 +1100,8 @@ class NassalMonitor:
 
         @self.dp.message(Command("points"))
         async def cmd_points(message: types.Message):
+            if not self.can_use_public(message):
+                return
             await message.answer("Получаю...")
             data = await self.get_participants_data()
             if not data:
@@ -1090,6 +1115,8 @@ class NassalMonitor:
 
         @self.dp.message(Command("streamer"))
         async def cmd_streamer(message: types.Message):
+            if not self.can_use_public(message):
+                return
             if len(message.text.split()) < 2:
                 return await message.answer("Пример: /streamer 1")
             query = message.text.split(maxsplit=1)[1].strip()
@@ -1102,18 +1129,18 @@ class NassalMonitor:
 
         @self.dp.message(Command("monitor"))
         async def cmd_monitor(message: types.Message):
-            if not self.is_admin(message.from_user.id):
+            if not self.is_admin(getattr(message.from_user, "id", None)):
                 return await message.answer("Только админ")
             args = message.text.split()[1:] if len(message.text.split()) > 1 else []
             if len(args) == 0:
                 chat_id, thread_id = message.chat.id, message.message_thread_id
                 title = message.chat.title or 'Unknown'
-            elif len(args) == 1 and self.is_admin(message.from_user.id):
+            elif len(args) == 1 and self.is_admin(getattr(message.from_user, "id", None)):
                 try:
                     chat_id, thread_id, title = int(args[0]), None, f"Group {args[0]}"
                 except:
                     return await message.answer("Неверный ID")
-            elif len(args) == 2 and self.is_admin(message.from_user.id):
+            elif len(args) == 2 and self.is_admin(getattr(message.from_user, "id", None)):
                 try:
                     chat_id, thread_id, title = int(args[0]), int(args[1]), f"Group {args[0]}"
                 except:
@@ -1130,7 +1157,7 @@ class NassalMonitor:
 
         @self.dp.message(Command("stop"))
         async def cmd_stop(message: types.Message):
-            if not self.is_admin(message.from_user.id):
+            if not self.is_admin(getattr(message.from_user, "id", None)):
                 return await message.answer("Только админ")
             self.monitoring_active = False
             if self.monitor_loop_task and not self.monitor_loop_task.done():
@@ -1140,6 +1167,8 @@ class NassalMonitor:
 
         @self.dp.message(Command("timer"))
         async def cmd_timer(message: types.Message):
+            if not self.can_use_public(message):
+                return
             await message.answer("Получаю таймеры...")
             data = await self.get_participants_data()
             if not data:
@@ -1169,6 +1198,8 @@ class NassalMonitor:
 
         @self.dp.message(Command("game"))
         async def cmd_game(message: types.Message):
+            if not self.can_use_public(message):
+                return
             if len(message.text.split()) < 2:
                 return await message.answer("Пример: /game Total Overdose\nИли: /game Lasqa (покажет текущую игру)")
             query = message.text.split(maxsplit=1)[1].strip()
@@ -1310,6 +1341,8 @@ class NassalMonitor:
 
         @self.dp.message(Command("stats"))
         async def cmd_stats(message: types.Message):
+            if not self.can_use_public(message):
+                return
             if len(message.text.split()) < 2:
                 return await message.answer("Пример: /stats Lasqa")
             query = message.text.split(maxsplit=1)[1].strip()
@@ -1356,6 +1389,8 @@ class NassalMonitor:
 
         @self.dp.message(Command("inventory"))
         async def cmd_inventory(message: types.Message):
+            if not self.can_use_public(message):
+                return
             if len(message.text.split()) < 2:
                 return await message.answer("Пример: /inventory Lasqa")
             query = message.text.split(maxsplit=1)[1].strip()
@@ -1392,6 +1427,8 @@ class NassalMonitor:
 
         @self.dp.message(Command("achievements"))
         async def cmd_achievements(message: types.Message):
+            if not self.can_use_public(message):
+                return
             await message.answer("Получаю достижения...")
             ach_data = await self.get_achievements_data()
             if not ach_data:
@@ -1416,6 +1453,8 @@ class NassalMonitor:
 
         @self.dp.message(Command("social"))
         async def cmd_social(message: types.Message):
+            if not self.can_use_public(message):
+                return
             if len(message.text.split()) < 2:
                 return await message.answer("Пример: /social Lasqa")
             query = message.text.split(maxsplit=1)[1].strip()
@@ -1447,6 +1486,8 @@ class NassalMonitor:
         @self.dp.message(Command("top"))
         @self.dp.message(Command("nassal_top", "nasral_top"))
         async def cmd_nassal_top(message: types.Message):
+            if not self.can_use_public(message):
+                return
             await message.answer("Получаю...")
             data = await self.get_participants_data()
             if not data:
@@ -1468,6 +1509,8 @@ class NassalMonitor:
 
         @self.dp.message(Command("online", "gnus", "chips", "rolls"))
         async def cmd_winter_summary(message: types.Message):
+            if not self.can_use_public(message):
+                return
             command = message.text.split()[0].split('@')[0][1:]
             data = await self.get_participants_data()
             if not data:
@@ -1487,6 +1530,8 @@ class NassalMonitor:
 
         @self.dp.message(Command("effects", "geoguessr", "dance", "songs", "records"))
         async def cmd_winter_extra(message: types.Message):
+            if not self.can_use_public(message):
+                return
             command = message.text.split()[0].split('@')[0][1:]
             try:
                 if not self.session or self.session.closed:
@@ -1520,6 +1565,8 @@ class NassalMonitor:
 
         @self.dp.message()
         async def handle_keyboard(message: types.Message):
+            if not self.can_use_public(message):
+                return
             text = (message.text or "").strip()
             for num, name in STREAMERS.items():
                 if text == f"{num}. {name}" or text == name:
